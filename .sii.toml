@@ -1,0 +1,2 @@
+[share]
+paths = [".env", ".env.local", "node_modules", ".venv"]
