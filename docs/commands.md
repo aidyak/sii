@@ -1,5 +1,52 @@
 # サブコマンド仕様
 
+## Shell integration
+
+`sii checkout` は worktree のパスを解決・作成するコマンドである。実行中の
+CLI プロセスは親シェルを移動できないため、自動で `cd` するには最初に shell
+integration を読み込む。
+
+```sh
+eval "$(sii init zsh)"   # zsh
+# または
+eval "$(sii init bash)"  # bash
+```
+
+この設定は `sii` という shell 関数を定義する。`checkout` の成功時だけ、CLI が
+返した worktree パスへ移動する。失敗時は現在のディレクトリを維持する。
+
+## `sii checkout <branch>`
+
+`git checkout <branch>` に慣れた利用者向けの worktree ナビゲータ。
+
+1. `git worktree list` から、指定ブランチを checkout している worktree を探す。
+   `sii add` で任意の場所に作った worktree も対象になる。
+2. 見つかればその worktree を返し、shell integration がそこへ移動する。
+3. 見つからなければ、既存ブランチを新しい worktree として標準パスへ追加して移動する。
+
+標準パスはリポジトリルートの `worktrees/branch-<UTF-8 bytes in hex>` である。
+この可逆なエンコードにより、旧規則では衝突した `feature/a-b` と
+`feature-a/b` も別々のパスになる。既存の旧形式 worktree はリネームせず、
+ブランチ名から検出して利用する。
+
+shell integration を読み込まない場合、成功時には移動先のパスだけを標準出力へ
+表示する。たとえば `cd "$(sii checkout feature/foo)"` として利用できる。
+
+## `sii checkout -b <branch> [<start-point>]`
+
+新規ブランチとその worktree を作成して移動する。`start-point` を省略した場合は
+現在の `HEAD` を基点にする。
+
+```sh
+sii checkout -b feature/foo
+sii checkout -b feature/foo main
+```
+
+同名のローカルブランチ、または同ブランチの worktree がすでにある場合はエラーにする。
+作成先の衝突、git の失敗、共有リソースのリンク失敗時には移動しない。作成済みの
+worktree は自動削除しないため、表示されたエラーを解消して `sii sync <path>` を
+実行して復旧できる。
+
 ## `sii list`
 
 **内部処理**: `list_worktrees()` → `print_worktrees()`

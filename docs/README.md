@@ -15,3 +15,36 @@
 
 `sii` は`git worktree` コマンドの薄いラッパー CLI。ブランチ名から自動的に `worktrees/<ブランチ名>` という
 ディレクトリ名を組み立てることで、`git worktree add/remove` を打つ際の定型的な手間を省略する。
+
+zsh または bash では、以下をシェル設定ファイルに加えると `sii checkout <branch>`
+で既存または新規の worktree へ直接移動できる。
+
+```sh
+eval "$(sii init zsh)"
+```
+
+詳細は [commands.md](./commands.md) を参照。
+
+## インストール
+
+Rust と Cargo を用意したうえで、リポジトリのルートから実行する。
+
+```sh
+cargo install --path .
+```
+
+これにより `sii` が Cargo のバイナリディレクトリ（通常は `~/.cargo/bin`）へ
+インストールされる。未設定の場合は、そのディレクトリを `PATH` に追加する。
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+```
+
+zsh 利用者は、インストール後に以下を `~/.zshrc` へ追加すると、`sii checkout`
+で worktree に自動移動できる。
+
+```sh
+eval "$(sii init zsh)"
+```
+
+bash では `~/.bashrc` に `eval "$(sii init bash)"` を追加する。

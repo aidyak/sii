@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use owo_colors::OwoColorize;
 use serde::Deserialize;
 use std::{
@@ -42,6 +42,25 @@ enum Commands {
         #[arg(long, value_name = "PATH", conflicts_with = "no_share")]
         share: Vec<PathBuf>,
     },
+    /// Print shell integration code. Load it with: eval "$(sii init zsh)".
+    Init {
+        shell: Shell,
+    },
+    /// Create or enter a worktree for a branch (requires shell integration to cd).
+    Checkout {
+        /// Create a new branch. Accepts an optional start point after the branch name.
+        #[arg(short = 'b', value_name = "BRANCH")]
+        new_branch: Option<String>,
+        /// An existing branch, or the optional start point when -b is used.
+        #[arg(value_name = "BRANCH_OR_START_POINT")]
+        target: Option<String>,
+        /// Do not link shared files after creating the worktree.
+        #[arg(long)]
+        no_share: bool,
+        /// A path to share instead of the configured defaults. May be repeated.
+        #[arg(long, value_name = "PATH", conflicts_with = "no_share")]
+        share: Vec<PathBuf>,
+    },
     /// Link the current worktree's shared files into an existing worktree.
     Sync {
         path: PathBuf,
@@ -49,6 +68,12 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         share: Vec<PathBuf>,
     },
+}
+
+#[derive(Clone, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -70,7 +95,14 @@ struct Worktree {
 }
 
 fn branch_to_dir_name(branch: &str) -> String {
-    branch.replace("/", "-")
+    // A hex encoding is deliberately unambiguous. In particular, replacing '/'
+    // with '-' made `feature/a-b` collide with `feature-a/b`.
+    let mut name = String::from("branch-");
+    for byte in branch.as_bytes() {
+        use std::fmt::Write;
+        write!(&mut name, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    name
 }
 
 fn list_worktrees() -> Vec<Worktree> {
@@ -134,6 +166,27 @@ fn run_git(args: &[&str]) -> ExitCode {
     }
 }
 
+/// Run git while reserving stdout for a machine-readable checkout path.
+fn run_git_machine_readable(args: &[&str]) -> ExitCode {
+    let output = Command::new("git")
+        .args(args)
+        .output()
+        .expect("Failed to execute git command");
+
+    if !output.stdout.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    if output.status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(output.status.code().unwrap_or(1) as u8)
+    }
+}
+
 fn repository_root() -> Result<PathBuf, String> {
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -194,6 +247,7 @@ fn share_resources(
     source_root: &Path,
     target: &Path,
     explicit_paths: &[PathBuf],
+    machine_readable: bool,
 ) -> Result<(), String> {
     let paths = if explicit_paths.is_empty() {
         configured_paths(source_root)?
@@ -210,11 +264,12 @@ fn share_resources(
 
         let destination = target.join(&relative_path);
         if destination.exists() || destination.is_symlink() {
-            eprintln!(
+            let message = format!(
                 "{} {} already exists; leaving it unchanged",
                 "Skipped:".yellow(),
                 destination.display()
             );
+            eprintln!("{message}");
             continue;
         }
         if let Some(parent) = destination.parent() {
@@ -223,7 +278,11 @@ fn share_resources(
         }
         create_link(&source, &destination)
             .map_err(|error| format!("could not link {}: {error}", destination.display()))?;
-        println!("{} {}", "Linked:".green(), relative_path.display());
+        if machine_readable {
+            eprintln!("{} {}", "Linked:".green(), relative_path.display());
+        } else {
+            println!("{} {}", "Linked:".green(), relative_path.display());
+        }
     }
 
     Ok(())
@@ -244,8 +303,13 @@ fn create_worktree(
     target: &Path,
     no_share: bool,
     paths: &[PathBuf],
+    machine_readable: bool,
 ) -> ExitCode {
-    let exit_code = run_git(git_args);
+    let exit_code = if machine_readable {
+        run_git_machine_readable(git_args)
+    } else {
+        run_git(git_args)
+    };
     if exit_code != ExitCode::SUCCESS || no_share {
         return exit_code;
     }
@@ -264,11 +328,135 @@ fn create_worktree(
             return ExitCode::FAILURE;
         }
     };
-    if let Err(error) = share_resources(&source_root, &target, paths) {
+    if let Err(error) = share_resources(&source_root, &target, paths, machine_readable) {
         eprintln!("{} {error}", "Could not share files:".red());
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn checkout_target(branch: &str) -> Result<Option<PathBuf>, String> {
+    for worktree in list_worktrees() {
+        if worktree.branch == branch {
+            return Ok(Some(PathBuf::from(worktree.path)));
+        }
+    }
+    Ok(None)
+}
+
+fn local_branch_exists(branch: &str) -> Result<bool, String> {
+    let status = Command::new("git")
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .status()
+        .map_err(|error| format!("failed to run git: {error}"))?;
+    Ok(status.success())
+}
+
+fn print_shell_integration(shell: Shell) {
+    // `command sii` bypasses this function and invokes the executable. The
+    // executable prints only the destination path for a successful checkout.
+    let script = r#"sii() {
+  if [ "$1" = "checkout" ]; then
+    local sii_checkout_path
+    sii_checkout_path="$(command sii "$@")" || return $?
+    cd -- "$sii_checkout_path"
+  else
+    command sii "$@"
+  fi
+}"#;
+    match shell {
+        Shell::Bash | Shell::Zsh => println!("{script}"),
+    }
+}
+
+fn checkout(
+    new_branch: Option<String>,
+    target: Option<String>,
+    no_share: bool,
+    paths: &[PathBuf],
+) -> ExitCode {
+    let creates_branch = new_branch.is_some();
+    let (branch, start_point) = match new_branch {
+        Some(branch) => (branch, target),
+        None => match target {
+            Some(branch) => (branch, None),
+            None => {
+                eprintln!("{} a branch is required", "Could not checkout:".red());
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+
+    if let Some(path) = match checkout_target(&branch) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{} {error}", "Could not checkout:".red());
+            return ExitCode::FAILURE;
+        }
+    } {
+        if creates_branch {
+            eprintln!(
+                "{} branch {branch} already has a worktree at {}",
+                "Could not create branch:".red(),
+                path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+        println!("{}", path.display());
+        return ExitCode::SUCCESS;
+    }
+
+    if creates_branch {
+        match local_branch_exists(&branch) {
+            Ok(true) => {
+                eprintln!(
+                    "{} branch {branch} already exists",
+                    "Could not create branch:".red()
+                );
+                return ExitCode::FAILURE;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("{} {error}", "Could not create branch:".red());
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let root = match repository_root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("{} {error}", "Could not checkout:".red());
+            return ExitCode::FAILURE;
+        }
+    };
+    let path = root.join("worktrees").join(branch_to_dir_name(&branch));
+    let path_arg = path.to_string_lossy().into_owned();
+    let exit_code = if creates_branch {
+        let mut args = vec!["worktree", "add", path_arg.as_str(), "-b", branch.as_str()];
+        if let Some(start_point) = start_point.as_deref() {
+            args.push(start_point);
+        }
+        create_worktree(&args, &path, no_share, paths, true)
+    } else {
+        create_worktree(
+            &["worktree", "add", path_arg.as_str(), branch.as_str()],
+            &path,
+            no_share,
+            paths,
+            true,
+        )
+    };
+
+    if exit_code == ExitCode::SUCCESS {
+        println!("{}", path.display());
+    }
+    exit_code
 }
 
 fn main() -> ExitCode {
@@ -289,6 +477,7 @@ fn main() -> ExitCode {
             Path::new(&path),
             no_share,
             &share,
+            false,
         ),
         Commands::Remove { branch } => {
             let dir_name = branch_to_dir_name(&branch);
@@ -307,8 +496,19 @@ fn main() -> ExitCode {
                 Path::new(&path),
                 no_share,
                 &share,
+                false,
             )
         }
+        Commands::Init { shell } => {
+            print_shell_integration(shell);
+            ExitCode::SUCCESS
+        }
+        Commands::Checkout {
+            new_branch,
+            target,
+            no_share,
+            share,
+        } => checkout(new_branch, target, no_share, &share),
         Commands::Sync { path, share } => {
             let source_root = match repository_root() {
                 Ok(root) => root,
@@ -324,7 +524,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match share_resources(&source_root, &target, &share) {
+            match share_resources(&source_root, &target, &share, false) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("{} {error}", "Could not share files:".red());
@@ -332,5 +532,22 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::branch_to_dir_name;
+
+    #[test]
+    fn branch_paths_are_unambiguous() {
+        assert_ne!(
+            branch_to_dir_name("feature/a-b"),
+            branch_to_dir_name("feature-a/b")
+        );
+        assert_eq!(
+            branch_to_dir_name("feature/foo"),
+            "branch-666561747572652f666f6f"
+        );
     }
 }
