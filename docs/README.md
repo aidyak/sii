@@ -7,7 +7,7 @@
 
 - [overview.md](./overview.md) — プロジェクト全体の概要、目的、技術スタック
 - [architecture.md](./architecture.md) — コード構造・関数ごとの役割の詳細解析
-- [commands.md](./commands.md) — サブコマンド（list / add / remove / new）の仕様と動作
+- [commands.md](./commands.md) — サブコマンド（list / add / remove / new / prune）の仕様と動作
 - [dependencies.md](./dependencies.md) — 依存クレート（clap, owo-colors）の役割
 - [history.md](./history.md) — git ログから見る開発の経緯
 

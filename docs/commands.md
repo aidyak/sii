@@ -66,6 +66,20 @@ worktree が存在しない場合:
 No worktrees found.
 ```
 
+## `sii prune`
+
+現在のリポジトリに登録されている worktree を探索し、各ブランチの最新の GitHub PR が
+マージ済み（`MERGED`）なら `git worktree remove` で削除する。任意のパスにある worktree も対象。
+GitHub CLI (`gh`) のインストールと認証が必要。
+
+- `gh pr list --head <branch> --state all --search sort:created-desc --limit 1` で最新 PR を確認する。
+- PR がない、未マージ、マージせずクローズされたブランチは残す。
+- メイン worktree、コマンド実行中の worktree、detached HEAD の worktree は対象外。
+- 強制削除はしない。未コミット変更・未追跡ファイルやロックがある worktree は Git が削除を拒否する。
+- ローカルブランチは削除しない。
+- 削除失敗時は残りの worktree の処理を続け、終了コードを非ゼロにする。
+  PR の問い合わせに失敗した場合はエラーを表示して停止する。
+
 ## `sii add <path> <branch>`
 
 **内部処理**: `run_git(["worktree", "add", path, branch])`
@@ -106,4 +120,4 @@ git 側のエラーがそのまま表示される（`run_git` は git の標準�
 - `remove` は `new` で作られた worktree を、同じ命名規則で逆算して削除するためのショートカット。
 - `add` はより汎用的な操作（既存ブランチ・任意パス）を行うための、素の `git worktree add` への
   薄いラッパー。
-- `list` のみ、git の出力をそのまま流さずに独自パースと整形表示を行う。
+- `list` は worktree 一覧を整形表示し、`prune` は PR の状態に基づいて worktree を削除する。

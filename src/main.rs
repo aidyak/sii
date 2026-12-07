@@ -20,6 +20,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     List,
+    /// Remove worktrees whose latest GitHub pull request has been merged.
+    Prune,
     Add {
         path: String,
         branch: String,
@@ -92,6 +94,7 @@ struct ShareConfig {
 struct Worktree {
     path: String,
     branch: String,
+    is_main: bool,
 }
 
 fn branch_to_dir_name(branch: &str) -> String {
@@ -105,20 +108,28 @@ fn branch_to_dir_name(branch: &str) -> String {
     name
 }
 
-fn list_worktrees() -> Vec<Worktree> {
+fn list_worktrees() -> Result<Vec<Worktree>, String> {
     let output = Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
+        .args(["worktree", "list", "--porcelain", "-z"])
         .output()
-        .expect("failed to run git");
+        .map_err(|error| format!("failed to run git: {error}"))?;
+
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_worktrees(&stdout))
+}
+
+fn parse_worktrees(stdout: &str) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
 
-    for block in stdout.split("\n\n") {
+    for (index, block) in stdout.split("\0\0").enumerate() {
         let mut path = None;
         let mut branch = None;
 
-        for line in block.lines() {
+        for line in block.split('\0') {
             if let Some(p) = line.strip_prefix("worktree ") {
                 path = Some(p.to_string());
             }
@@ -128,15 +139,19 @@ fn list_worktrees() -> Vec<Worktree> {
         }
 
         if let (Some(path), Some(branch)) = (path, branch) {
-            worktrees.push(Worktree { path, branch });
+            worktrees.push(Worktree {
+                path,
+                branch,
+                is_main: index == 0,
+            });
         }
     }
 
     worktrees
 }
 
-fn print_worktrees() {
-    let worktrees = list_worktrees();
+fn print_worktrees() -> Result<(), String> {
+    let worktrees = list_worktrees()?;
 
     if worktrees.is_empty() {
         println!("{}", "No worktrees found.".yellow());
@@ -150,6 +165,74 @@ fn print_worktrees() {
                 worktree.path.dimmed(),
             );
         }
+    }
+    Ok(())
+}
+
+fn prune_worktrees() -> Result<(), String> {
+    let worktrees = list_worktrees()?;
+    let current_root = repository_root()?
+        .canonicalize()
+        .map_err(|error| format!("could not resolve current worktree: {error}"))?;
+    let mut failed = false;
+    let mut removed = 0;
+
+    for worktree in worktrees {
+        if worktree.is_main
+            || Path::new(&worktree.path).canonicalize().ok().as_ref() == Some(&current_root)
+        {
+            continue;
+        }
+
+        let output = Command::new("gh")
+            .args([
+                "pr",
+                "list",
+                "--head",
+                &worktree.branch,
+                "--state",
+                "all",
+                "--search",
+                "sort:created-desc",
+                "--limit",
+                "1",
+                "--json",
+                "state",
+                "--jq",
+                ".[0].state // empty",
+            ])
+            .output()
+            .map_err(|error| format!("failed to run gh (GitHub CLI is required): {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "could not check PR for {}: {}",
+                worktree.branch,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        if String::from_utf8_lossy(&output.stdout).trim() != "MERGED" {
+            println!(
+                "Skipped: {} (latest PR is not merged or no PR exists)",
+                worktree.branch
+            );
+            continue;
+        }
+
+        // Let Git protect dirty, locked, or otherwise unsafe worktrees; never force removal.
+        if run_git(&["worktree", "remove", "--", &worktree.path]) == ExitCode::SUCCESS {
+            println!("Pruned: {} -> {}", worktree.branch, worktree.path);
+            removed += 1;
+        } else {
+            eprintln!("Could not prune: {}", worktree.branch);
+            failed = true;
+        }
+    }
+
+    println!("Pruned {removed} worktree(s).");
+    if failed {
+        Err("some worktrees could not be removed".to_string())
+    } else {
+        Ok(())
     }
 }
 
@@ -463,9 +546,18 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::List => {
-            print_worktrees();
-            ExitCode::SUCCESS
+        Commands::List | Commands::Prune => {
+            let result = match cli.command {
+                Commands::List => print_worktrees(),
+                _ => prune_worktrees(),
+            };
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{} {error}", "Error:".red());
+                    ExitCode::FAILURE
+                }
+            }
         }
         Commands::Add {
             path,
