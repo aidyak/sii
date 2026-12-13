@@ -28,8 +28,8 @@ git worktree add worktrees/feature-foo -b feature/foo
 git worktree remove worktrees/feature-foo
 ```
 
-`sii` は、ブランチ名から worktree の配置先ディレクトリ名を自動的に組み立てる（`/` を `-` に置換して
-`worktrees/` 以下に配置する）ことで、この定型作業を簡略化する。
+`sii` は、ブランチ名から worktree の配置先ディレクトリ名を自動的に組み立てる（UTF-8 バイト列を16進表現にして
+メインのリポジトリの隣の `<repo名>-worktrees/` 以下に配置する）ことで、この定型作業を簡略化する。
 
 ## 技術スタック
 - **言語**: Rust（edition 2024）

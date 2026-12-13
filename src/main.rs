@@ -419,12 +419,36 @@ fn create_worktree(
 }
 
 fn checkout_target(branch: &str) -> Result<Option<PathBuf>, String> {
-    for worktree in list_worktrees() {
+    for worktree in list_worktrees()? {
         if worktree.branch == branch {
             return Ok(Some(PathBuf::from(worktree.path)));
         }
     }
     Ok(None)
+}
+
+fn default_worktree_path(branch: &str) -> Result<PathBuf, String> {
+    // Git lists the main worktree first, even when invoked from a linked worktree.
+    let output = Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()
+        .map_err(|error| format!("failed to run git: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let root = stdout
+        .split('\0')
+        .next()
+        .and_then(|line| line.strip_prefix("worktree "))
+        .map(Path::new)
+        .ok_or("could not resolve main worktree")?;
+    let mut name = root
+        .file_name()
+        .ok_or("main worktree has no directory name")?
+        .to_os_string();
+    name.push("-worktrees");
+    Ok(root.with_file_name(name).join(branch_to_dir_name(branch)))
 }
 
 fn local_branch_exists(branch: &str) -> Result<bool, String> {
@@ -511,14 +535,13 @@ fn checkout(
         }
     }
 
-    let root = match repository_root() {
-        Ok(root) => root,
+    let path = match default_worktree_path(&branch) {
+        Ok(path) => path,
         Err(error) => {
             eprintln!("{} {error}", "Could not checkout:".red());
             return ExitCode::FAILURE;
         }
     };
-    let path = root.join("worktrees").join(branch_to_dir_name(&branch));
     let path_arg = path.to_string_lossy().into_owned();
     let exit_code = if creates_branch {
         let mut args = vec!["worktree", "add", path_arg.as_str(), "-b", branch.as_str()];
@@ -571,21 +594,32 @@ fn main() -> ExitCode {
             &share,
             false,
         ),
-        Commands::Remove { branch } => {
-            let dir_name = branch_to_dir_name(&branch);
-            let path = format!("worktrees/{}", dir_name);
-            run_git(&["worktree", "remove", &path])
-        }
+        Commands::Remove { branch } => match checkout_target(&branch) {
+            Ok(Some(path)) => run_git(&["worktree", "remove", "--", &path.to_string_lossy()]),
+            Ok(None) => {
+                eprintln!("No worktree found for branch {branch}");
+                ExitCode::FAILURE
+            }
+            Err(error) => {
+                eprintln!("{} {error}", "Could not remove:".red());
+                ExitCode::FAILURE
+            }
+        },
         Commands::New {
             branch,
             no_share,
             share,
         } => {
-            let dir_name = branch_to_dir_name(&branch);
-            let path = format!("worktrees/{}", dir_name);
+            let path = match default_worktree_path(&branch) {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("{} {error}", "Could not create worktree:".red());
+                    return ExitCode::FAILURE;
+                }
+            };
             create_worktree(
-                &["worktree", "add", &path, "-b", &branch],
-                Path::new(&path),
+                &["worktree", "add", &path.to_string_lossy(), "-b", &branch],
+                &path,
                 no_share,
                 &share,
                 false,

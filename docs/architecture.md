@@ -33,7 +33,7 @@ enum Commands {
 |---|---|---|
 | `List` | `sii list` | 現在の worktree 一覧を表示 |
 | `Add { path, branch }` | `sii add <path> <branch>` | 任意のパス・既存ブランチで worktree を作成 |
-| `Remove { branch }` | `sii remove <branch>` | ブランチ名から自動算出したパスの worktree を削除 |
+| `Remove { branch }` | `sii remove <branch>` | ブランチ名から登録済み worktree を探して削除 |
 | `New { branch }` | `sii new <branch>` | 新規ブランチを作成し、自動算出したパスに worktree を作成 |
 
 ## 2. データ構造
@@ -61,15 +61,15 @@ fn git_output(args: &[&str]) -> String { ... }
 - なお、実際には現時点のコードでは呼び出し箇所が存在しない（未使用のユーティリティ、または将来の拡張用）。
 
 ### `branch_to_dir_name(branch: &str) -> String`
-```rust
-fn branch_to_dir_name(branch: &str) -> String {
-    branch.replace("/", "-")
-}
-```
-- ブランチ名に含まれる `/` を `-` に置換する。
-- 例: `feature/foo` → `feature-foo`
-- これは `git worktree add worktrees/feature/foo ...` のようにブランチ名をそのままパスに使うと、
-  意図しないネストしたディレクトリ構造になってしまうのを避けるための変換処理。
+ブランチ名の UTF-8 バイト列を16進表現にして `branch-` を付ける。
+例: `feature/foo` → `branch-666561747572652f666f6f`。`/` を `-` に置換する方式で
+発生していたブランチ名同士の衝突を避ける。
+
+### `default_worktree_path(branch: &str) -> Result<PathBuf, String>`
+
+`git worktree list --porcelain -z` の先頭にあるメイン worktree のパスを使い、
+隣の `<repo名>-worktrees/` に作成先を組み立てる。メインの HEAD が detached の場合や、
+別の worktree・サブディレクトリから実行した場合も同じ配置になる。
 
 ### `list_worktrees() -> Vec<Worktree>`
 ```rust
@@ -101,26 +101,9 @@ fn run_git(args: &[&str]) -> ExitCode { ... }
 
 ## 4. エントリポイント `main()`
 
-```rust
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-
-    match cli.command {
-        Commands::List => { print_worktrees(); ExitCode::SUCCESS }
-        Commands::Add { path, branch } => run_git(&["worktree", "add", &path, &branch]),
-        Commands::Remove { branch } => {
-            let dir_name = branch_to_dir_name(&branch);
-            let path = format!("worktrees/{}", dir_name);
-            run_git(&["worktree", "remove", &path])
-        }
-        Commands::New { branch } => {
-            let dir_name = branch_to_dir_name(&branch);
-            let path = format!("worktrees/{}", dir_name);
-            run_git(&["worktree", "add", &path, "-b", &branch])
-        }
-    }
-}
-```
+`checkout` と `new` は `default_worktree_path()` で自動作成先を決める。
+`remove` は `checkout_target()` でブランチに対応する登録済みパスを取得して削除するため、
+旧配置や任意の場所に作った worktree も扱える。
 
 - `Cli::parse()` でコマンドライン引数を解析。
 - `match` で各サブコマンドに応じた処理を分岐し、そのまま `main` の戻り値（`ExitCode`）として返す。
@@ -137,8 +120,8 @@ Cli::parse()  ──►  Commands enum
       │
       ├─ List    ──► list_worktrees() ──► print_worktrees() で整形表示
       ├─ Add     ──► run_git(["worktree","add",path,branch])
-      ├─ Remove  ──► branch_to_dir_name() ──► run_git(["worktree","remove",path])
-      └─ New     ──► branch_to_dir_name() ──► run_git(["worktree","add",path,"-b",branch])
+      ├─ Remove  ──► checkout_target() ──► run_git(["worktree","remove",path])
+      └─ New     ──► default_worktree_path() ──► run_git(["worktree","add",path,"-b",branch])
 ```
 
 いずれの分岐も最終的には子プロセスとして `git` バイナリを呼び出す。`sii` 自身は git の

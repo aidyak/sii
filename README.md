@@ -40,4 +40,7 @@ sii checkout feature/foo          # 既存ブランチの worktree へ移動（�
 sii checkout -b feature/foo main  # main から新規ブランチと worktree を作成して移動
 ```
 
+自動作成先は、メインのリポジトリの隣にある `<repo名>-worktrees/` です。
+既存の worktree は移動せず、そのまま利用できます。
+
 詳細は [docs/commands.md](docs/commands.md) を参照してください。

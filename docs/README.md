@@ -13,7 +13,7 @@
 
 ## 一言でいうと
 
-`sii` は`git worktree` コマンドの薄いラッパー CLI。ブランチ名から自動的に `worktrees/<ブランチ名>` という
+`sii` は`git worktree` コマンドの薄いラッパー CLI。ブランチ名から自動的に `../<repo名>-worktrees/branch-<ブランチ名の16進表現>` という
 ディレクトリ名を組み立てることで、`git worktree add/remove` を打つ際の定型的な手間を省略する。
 
 zsh または bash では、以下をシェル設定ファイルに加えると `sii checkout <branch>`
